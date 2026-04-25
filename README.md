@@ -100,7 +100,7 @@ This project **downloads third‑party code into `vendor/` during setup**. That 
 After running setup, review the license files inside `vendor/` (commonly `LICENSE`, `COPYING`, or `NOTICE`) for each upstream project:
 
 - `vendor/imc-prosperity-4-backtester-batch/` (Python backtest engine + dataset registry)  
-  Upstream: `https://github.com/imc-trading/imc-prosperity-4-backtester-batch`
+  Upstream: `https://github.com/kevin-fu1/imc-prosperity-4-backtester` (forked in this repo as `imc-prosperity-4-backtester-batch`)
 - `vendor/xeeshan_backtester/` (visualizer source)  
   Upstream: `https://github.com/xeeshan1999/imc-prosperity-visualizer`
 - `vendor/prosperity_rust_backtester/` (optional “Standard Rust” backend)  
