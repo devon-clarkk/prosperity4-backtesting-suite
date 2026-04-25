@@ -87,3 +87,24 @@ batch view
 - `vendor/` and `visualizer_dist/` are intentionally **not committed**. Recreate them with `setup.bat` / `setup.sh`.
 - If you enable “Standard Rust” on Windows, setup uses **WSL2 Ubuntu** to install the rust backtester tooling.
 
+---
+
+## License
+
+This repository is licensed under the **MIT License** (see `LICENSE`).
+
+### Third‑party licenses / vendored code
+
+This project **downloads third‑party code into `vendor/` during setup**. That code is **not** covered by this repo’s MIT license; it remains under the respective upstream licenses.
+
+After running setup, review the license files inside `vendor/` (commonly `LICENSE`, `COPYING`, or `NOTICE`) for each upstream project:
+
+- `vendor/imc-prosperity-4-backtester-batch/` (Python backtest engine + dataset registry)  
+  Upstream: `https://github.com/imc-trading/imc-prosperity-4-backtester-batch`
+- `vendor/xeeshan_backtester/` (visualizer source)  
+  Upstream: `https://github.com/xeeshan1999/imc-prosperity-visualizer`
+- `vendor/prosperity_rust_backtester/` (optional “Standard Rust” backend)  
+  Upstream: `https://github.com/jmerle/imc-prosperity-rust-backtester`
+- `vendor/chrispyroberts/` (optional Monte Carlo engine)  
+  Upstream: `https://github.com/chrispyroberts/imc-prosperity-monte-carlo`
+
