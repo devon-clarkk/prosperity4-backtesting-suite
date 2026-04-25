@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prosperity-batch"
+version = "1.0.0"
+description = "IMC Prosperity 4 Batch Runner"
+requires-python = ">=3.10"
+dependencies = [
+    "rich",
+    "click",
+    "python-dotenv",
+    "customtkinter",
+    "jsonpickle",
+    "openpyxl",
+]
+
+[project.scripts]
+batch = "batch.cli:main"
+prosperity-gui = "gui:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["batch*"]

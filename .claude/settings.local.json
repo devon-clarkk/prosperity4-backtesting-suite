@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(find /c/Users/devon/OneDrive/Desktop/Prosperity/imc-prosperity-4-backtester2/prosperity4bt/resources -name \"*.csv\" -exec wc -l {} \\\\;)",
+      "Bash(find /c/Users/devon/OneDrive/Desktop/Prosperity/imc-prosperity-4-backtester2/prosperity4bt/resources -name \"*.csv\" -exec ls -lh {} \\\\;)",
+      "Bash(python3 analysis.py)",
+      "Bash(python -m prosperity4bt \"C:/Users/devon/OneDrive/Desktop/Prosperity/Prosperity4TFTG/R1_V2.py\" 1 --no-vis --no-progress --no-out)",
+      "Bash(python -m prosperity4bt --help)",
+      "Bash(python -m prosperity4bt \"C:/Users/devon/OneDrive/Desktop/Prosperity/Prosperity4TFTG/R1_V2.py\" 1 --no-progress --no-out)",
+      "Bash(python -m prosperity4bt \"C:/Users/devon/OneDrive/Desktop/Prosperity/Prosperity4TFTG/R1_V1.py\" 1 --no-progress --no-out)",
+      "Read(//c/Users/devon/.claude/**)",
+      "mcp__gemini-cli__gemini_analyze_files",
+      "Bash(python plot_leaderboard.py)",
+      "Bash(python -c ' *)",
+      "Bash(python scraper_algo.py)",
+      "Bash(python -c \"import prosperity4bt; import prosperity4bt.__main__; print\\('OK'\\)\")",
+      "Bash(pip show *)",
+      "Bash(python *)",
+      "Bash(pip install *)",
+      "Bash(batch --help)",
+      "mcp__gemini-cli__gemini_prompt"
+    ]
+  }
+}
