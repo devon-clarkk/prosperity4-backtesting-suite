@@ -65,6 +65,12 @@ class App(ctk.CTk):
         self.run_standard_rust_var = ctk.BooleanVar(value=False)
         self.run_montecarlo_var = ctk.BooleanVar(value=False)
         self.mc_preset_var = ctk.StringVar(value="quick")
+        # How to execute the Standard Rust backend on Windows:
+        # - auto: prefer native rust_backtester if present, else WSL if present
+        # - wsl: force WSL wrapper
+        # - docker: run rust_backtester via docker compose (requires docker + built image)
+        # - native: force direct rust_backtester on PATH
+        self.std_rust_runner_var = ctk.StringVar(value=os.environ.get("PROSPERITY_STD_RUST_RUNNER", "auto") or "auto")
         default_rust_root = os.environ.get("PROSPERITY_STD_RUST_ROOT", "").strip()
         if not default_rust_root:
             # Common local layouts: sibling repo next to this project, or inside vendor/.
@@ -651,6 +657,25 @@ class App(ctk.CTk):
             border_color=BOLDTECH["border"],
         )
         self._std_rust_cb.pack(side="left", padx=(0, 8))
+
+        ctk.CTkLabel(frame, text="Runner:", font=self._font_body, text_color=BOLDTECH["text"]).pack(side="left", padx=(0, 4))
+        self._std_rust_runner_combo = ctk.CTkComboBox(
+            frame,
+            variable=self.std_rust_runner_var,
+            values=["auto", "wsl", "docker", "native"],
+            width=110,
+            font=self._font_body,
+            fg_color=BOLDTECH["surface_2"],
+            border_color=BOLDTECH["border"],
+            button_color=BOLDTECH["border"],
+            button_hover_color=BOLDTECH["text_dim"],
+            text_color=BOLDTECH["text"],
+            dropdown_fg_color=BOLDTECH["surface_2"],
+            dropdown_text_color=BOLDTECH["text"],
+            dropdown_hover_color=BOLDTECH["border"],
+            command=lambda _v=None: self._apply_backend_mode(),
+        )
+        self._std_rust_runner_combo.pack(side="left", padx=(0, 10))
 
         ctk.CTkButton(
             frame,
@@ -1397,6 +1422,13 @@ class App(ctk.CTk):
         except Exception:
             pass
 
+        # StdRust runner selection only matters when Standard Rust is enabled.
+        try:
+            if hasattr(self, "_std_rust_runner_combo"):
+                self._std_rust_runner_combo.configure(state="normal" if run_std_rust else "disabled")
+        except Exception:
+            pass
+
     # ── Scenarios (persisted presets) ───────────────────────────────
 
     def _load_scenarios(self):
@@ -1438,6 +1470,7 @@ class App(ctk.CTk):
             self.run_standard_rust_var,
             self.run_montecarlo_var,
             self.mc_preset_var,
+            self.std_rust_runner_var,
             self.rust_root_var,
             self.suite_name_var,
             self.day_var,
@@ -1518,6 +1551,7 @@ class App(ctk.CTk):
             "run_standard_rust": bool(self.run_standard_rust_var.get()),
             "run_montecarlo": bool(self.run_montecarlo_var.get()),
             "mc_preset": self.mc_preset_var.get(),
+            "std_rust_runner": self.std_rust_runner_var.get(),
             "rust_root": self.rust_root_var.get(),
             "suite_name": self.suite_name_var.get(),
             "day": self.day_var.get(),
@@ -1556,6 +1590,13 @@ class App(ctk.CTk):
         if "run_montecarlo" in data:
             try:
                 self.run_montecarlo_var.set(bool(data.get("run_montecarlo")))
+            except Exception:
+                pass
+        if "std_rust_runner" in data:
+            try:
+                v = data.get("std_rust_runner")
+                if isinstance(v, str) and v.strip():
+                    self.std_rust_runner_var.set(v.strip())
             except Exception:
                 pass
         if "rust_root" in data:
@@ -1688,6 +1729,7 @@ class App(ctk.CTk):
         run_std_rust = bool(self.run_standard_rust_var.get())
         run_mc = bool(self.run_montecarlo_var.get())
         rust_root = (self.rust_root_var.get() or "").strip()
+        std_rust_runner = (self.std_rust_runner_var.get() or "auto").strip().lower()
 
         if not selected_algos:
             messagebox.showwarning("Nothing selected", "Select at least one algorithm file.")
@@ -1698,7 +1740,7 @@ class App(ctk.CTk):
         if (run_hist or run_std_rust) and not selected_ds:
             messagebox.showwarning("Nothing selected", "Select at least one dataset.")
             return
-        if run_std_rust and not rust_root:
+        if run_std_rust and std_rust_runner != "docker" and not rust_root:
             # Don't treat this as a failed run; just skip StdRust for this run.
             messagebox.showwarning(
                 "Standard Rust not configured",
@@ -1771,7 +1813,8 @@ class App(ctk.CTk):
         day = self.day_var.get()
         vis = self.vis_var.get()
         rust_root = (self.rust_root_var.get() or "").strip()
-        if not rust_root:
+        std_rust_runner = (self.std_rust_runner_var.get() or "auto").strip().lower()
+        if std_rust_runner != "docker" and not rust_root:
             self._work_queue.put(("log", "[ERROR] Standard Rust selected but Rust root is not set (click 'Rust root…')."))
             for i, (algo_path, ds_alias) in enumerate(combos):
                 algo_name = Path(algo_path).stem
@@ -1792,6 +1835,8 @@ class App(ctk.CTk):
 
             log_path = output_dir / f"{algo_name}__{ds_alias}.log"
             try:
+                # Allow users to route StdRust through WSL/Docker/native from the GUI.
+                os.environ["PROSPERITY_STD_RUST_RUNNER"] = (self.std_rust_runner_var.get() or "auto").strip()
                 success, output = run_standard_rust(
                     rust_root=Path(rust_root),
                     trader_path=algo_path,

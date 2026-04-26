@@ -1,0 +1,22 @@
+.venv/
+__pycache__/
+*.pyc
+
+# Local run artifacts
+results/
+backtests/
+
+# Build output
+visualizer_dist/
+
+# Vendored repos are cloned by setup scripts
+vendor/
+
+# Logs and run sidecars
+*.log
+*.stdout.txt
+*.dashboard.json
+dashboard.json
+
+# Git metadata
+.git/

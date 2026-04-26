@@ -43,29 +43,47 @@ If you are not using the Rust backend, you can skip WSL entirely.
 
 ---
 
-## Docker (Linux container) option
+## Two separated Windows flows (recommended)
 
-This is a **CLI-first** Docker workflow that builds everything in a Linux container (including the **Standard Rust** backtester binary).
+- **No-WSL flow (default)**:
+  - `.\scripts\setup.ps1` (does **not** require WSL, and does **not** clone the Rust vendor repo)
+  - Run the GUI normally: `.\scripts\run_gui.ps1`
+  - If you want Standard Rust without WSL, use the Docker runner below.
 
-Important notes:
-- On Windows, **Docker Desktop still requires WSL2 or Hyper-V**. If a machine cannot run virtualization at all, Docker won’t help.
-- The container publishes the visualizer + file server on fixed ports so you can open it from your host browser:
-  - `http://localhost:5173`
-  - `http://localhost:8001`
+- **WSL flow (full local Standard Rust)**:
+  - `.\scripts\setup_wsl.ps1` (requires WSL2 + Ubuntu and installs `rust_backtester` inside Ubuntu)
+  - Run the GUI: `.\scripts\run_gui_wsl.ps1`
 
-Build once:
+---
+
+## Docker option (Standard Rust runner only)
+
+If your GUI users have WSL issues, you can keep running the **GUI natively** and have only the **Standard Rust** backend run inside Docker:
+
+- Build the image once:
 
 ```bash
-docker compose build
+docker compose build rustbt
 ```
 
-Run a backtest (example):
+- Then launch the GUI with this environment variable set:
+  - **Windows (PowerShell)**:
 
-```bash
-docker compose run --rm prosperity run algorithms/Round3Trader.py -r 3
+```powershell
+$env:PROSPERITY_STD_RUST_RUNNER = "docker"
+.\scripts\run_gui.ps1
 ```
 
-Artifacts are written to `results/` on the host via volume mounts.
+Or use the helper script (starts Docker Desktop, builds `rustbt`, then launches the GUI):
+
+```powershell
+.\scripts\run_gui_docker_rust.ps1
+```
+
+Notes:
+- This Docker runner expects your trader files to live under `algorithms/` and your output to go under `results/` (both are mounted into the container).
+- The “Standard” (Python) backend still runs locally in your GUI process; only “Standard Rust” is delegated to Docker.
+- You can also choose the runner inside the GUI under **Standard Rust → Runner** (`auto` / `wsl` / `docker` / `native`).
 
 ---
 

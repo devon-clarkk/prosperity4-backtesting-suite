@@ -8,6 +8,14 @@ command -v git >/dev/null 2>&1 || { echo "Missing: git"; exit 1; }
 command -v python >/dev/null 2>&1 || { echo "Missing: python (3.10+)"; exit 1; }
 
 echo "==> Creating local virtual environment (.venv)..."
+if [ -d ".venv" ] && [ ! -f ".venv/pyvenv.cfg" ]; then
+  echo "==> Existing .venv looks broken (missing pyvenv.cfg). Recreating it..."
+  rm -rf .venv
+fi
+if [ -d ".venv" ] && [ ! -x ".venv/bin/python" ]; then
+  echo "==> Existing .venv is not a Linux venv (missing bin/python). Recreating it..."
+  rm -rf .venv
+fi
 if [ ! -d ".venv" ]; then
   python -m venv .venv
 fi

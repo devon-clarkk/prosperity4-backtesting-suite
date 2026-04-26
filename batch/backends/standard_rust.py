@@ -13,6 +13,16 @@ def _which(cmd: str) -> str | None:
         return None
 
 
+def _project_root() -> Path:
+    # .../batch/backends/standard_rust.py -> repo root is parents[2]
+    return Path(__file__).resolve().parents[2]
+
+
+def _env_choice(name: str, default: str) -> str:
+    v = os.environ.get(name, default)
+    return (v or default).strip().lower()
+
+
 def ensure_rust_backtester_root(root: Path) -> Path:
     root = Path(root).expanduser()
     if not root.exists():
@@ -61,23 +71,30 @@ def run_standard_rust(
     - Uses `--dataset` with a folder/alias under rust_root/datasets.
     - Copies the produced `submission.log` into out_log_path so our visualizer flow can load it.
     """
-    rust_root = ensure_rust_backtester_root(Path(rust_root))
     trader_path = str(trader_path)
-    dataset_path = _dataset_path_for_alias(rust_root, dataset_alias)
-    if not dataset_path.exists():
-        raise RuntimeError(f"Dataset not found for alias '{dataset_alias}': {dataset_path}")
 
     # We want artifacts to land next to our output so we can reliably copy `submission.log`.
     output_root = out_log_path.parent.resolve()
     runs_dir = output_root
     before = _latest_run_dir(runs_dir)
 
+    runner = _env_choice("PROSPERITY_STD_RUST_RUNNER", "auto")
+
+    # Only validate / use a host rust_root when we are not delegating to Docker.
+    host_rust_root: Path | None = None
+    dataset_path: Path | None = None
+    if runner != "docker":
+        host_rust_root = ensure_rust_backtester_root(Path(rust_root))
+        dataset_path = _dataset_path_for_alias(host_rust_root, dataset_alias)
+        if not dataset_path.exists():
+            raise RuntimeError(f"Dataset not found for alias '{dataset_alias}': {dataset_path}")
+
     base_cmd = [
         "rust_backtester",
         "--trader",
         trader_path,
         "--dataset",
-        str(dataset_path),
+        str(dataset_path) if dataset_path is not None else str(dataset_alias),
         "--output-root",
         str(output_root),
     ]
@@ -102,13 +119,92 @@ def run_standard_rust(
     use_wsl = False
     wsl_distro = os.environ.get("PROSPERITY_WSL_DISTRO", "Ubuntu").strip() or "Ubuntu"
     if sys.platform == "win32":
-        if _which("rust_backtester") is None:
+        if runner in {"wsl"}:
+            use_wsl = True
+        elif runner in {"native"}:
+            use_wsl = False
+        elif _which("rust_backtester") is None:
             use_wsl = _which("wsl") is not None
         # If rust_backtester is on PATH, use it directly (native Windows install).
 
-    if use_wsl:
+    use_docker = runner in {"docker"}
+    if runner == "auto" and sys.platform == "win32" and _which("rust_backtester") is None:
+        # If WSL exists we keep the current behavior (WSL).
+        # If WSL is missing/broken, users can opt-in to Docker explicitly.
+        use_docker = False
+
+    if use_docker:
+        if _which("docker") is None:
+            raise RuntimeError("Docker was not found on PATH. Install Docker Desktop (or docker engine) or use WSL/native.")
+
+        # In Docker, we run the rust_backtester inside the container, but keep the GUI/CLI on the host.
+        # Requirements for this to work reliably:
+        # - algorithm file must be under this repo's algorithms/ (mounted into the container)
+        # - output must be written under this repo's results/ (mounted into the container)
+        repo_root = _project_root()
+        host_algos = (repo_root / "algorithms").resolve()
+        host_results = (repo_root / "results").resolve()
+
+        try:
+            algo_host_path = Path(trader_path).resolve()
+        except Exception:
+            algo_host_path = Path(trader_path)
+
+        if host_algos not in algo_host_path.parents:
+            raise RuntimeError(
+                "Docker Standard Rust runner requires trader files to live under algorithms/ so they can be volume-mounted.\n"
+                f"Got: {algo_host_path}\n"
+                f"Expected under: {host_algos}"
+            )
+
+        try:
+            out_dir_host = output_root.resolve()
+        except Exception:
+            out_dir_host = output_root
+
+        if host_results != out_dir_host and host_results not in out_dir_host.parents:
+            raise RuntimeError(
+                "Docker Standard Rust runner requires output to be under results/ so it can be volume-mounted.\n"
+                f"Got: {out_dir_host}\n"
+                f"Expected under: {host_results}"
+            )
+
+        algo_rel = algo_host_path.relative_to(host_algos).as_posix()
+        dataset_alias_norm = (dataset_alias or "").strip().lower()
+        dataset_in_container = f"/opt/prosperity/vendor/prosperity_rust_backtester/datasets/{dataset_alias_norm}"
+
+        out_rel = out_dir_host.relative_to(host_results).as_posix()
+        output_root_in_container = f"/opt/prosperity/results/{out_rel}" if out_rel else "/opt/prosperity/results"
+
+        cmd = [
+            "docker",
+            "compose",
+            "run",
+            "--rm",
+            "-T",
+            "--no-deps",
+            "rustbt",
+            "--trader",
+            f"/opt/prosperity/algorithms/{algo_rel}",
+            "--dataset",
+            dataset_in_container,
+            "--output-root",
+            output_root_in_container,
+        ]
+        if persist:
+            cmd.append("--persist")
+        else:
+            cmd += ["--artifact-mode", "submission"]
+        if carry:
+            cmd.append("--carry")
+        if day and str(day).strip().lower() not in {"all", "none"}:
+            cmd += ["--day", str(day)]
+
+    elif use_wsl:
         # Prefer installed rust_backtester inside WSL; fallback to cargo run in the repo.
-        wsl_root = _to_wsl_path(rust_root)
+        if host_rust_root is None or dataset_path is None:
+            raise RuntimeError("WSL runner requires a valid rust_root with datasets/.")
+        wsl_root = _to_wsl_path(host_rust_root)
         wsl_output_root = _to_wsl_path(output_root)
         wsl_trader = _to_wsl_path(Path(trader_path))
         wsl_dataset = _to_wsl_path(dataset_path)
@@ -143,6 +239,9 @@ def run_standard_rust(
         )
         # Some minimal WSL distros (e.g. docker-desktop) may not have bash.
         cmd = ["wsl", "-d", wsl_distro, "sh", "-lc", script]
+
+    if use_wsl:
+        pass
     else:
         if _which("rust_backtester") is None:
             raise RuntimeError(
@@ -150,6 +249,7 @@ def run_standard_rust(
                 "Fix options:\n"
                 "  - Install the rust_backtester binary (native), or\n"
                 "  - Install WSL2 and Rust inside WSL (then the wrapper can run it via WSL), or\n"
+                "  - Use Docker and set PROSPERITY_STD_RUST_RUNNER=docker, or\n"
                 "  - Install Rust toolchain and run from source via cargo."
             )
         cmd = base_cmd
@@ -158,7 +258,7 @@ def run_standard_rust(
         cmd,
         capture_output=True,
         text=True,
-        cwd=str(rust_root),
+        cwd=str(host_rust_root) if host_rust_root is not None else str(_project_root()),
         env=os.environ.copy(),
     )
     output = (result.stdout or "") + (result.stderr or "")
