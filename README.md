@@ -12,7 +12,7 @@ It uses vendored backtest engines under `vendor/` (cloned by setup scripts) and 
 ## Quick start (Windows)
 
 ```powershell
-cd "C:\path\to\Prosperity"
+cd "path/to/prosperity4-backtesting-suite"
 .\scripts\setup.ps1
 .\scripts\run_gui.ps1
 ```
@@ -22,6 +22,50 @@ If you only want the CLI:
 ```powershell
 .\.venv\Scripts\batch.exe --help
 ```
+
+### WSL2 (only needed for the “Standard Rust” backend)
+
+If you plan to use the optional **Standard Rust** backend on Windows, you must install **WSL2** *before* running the setup script above.
+
+In **PowerShell (Administrator)**:
+
+```powershell
+wsl --install
+```
+
+Reboot if prompted, then run once to finish Ubuntu first‑run setup:
+
+```powershell
+wsl
+```
+
+If you are not using the Rust backend, you can skip WSL entirely.
+
+---
+
+## Docker (Linux container) option
+
+This is a **CLI-first** Docker workflow that builds everything in a Linux container (including the **Standard Rust** backtester binary).
+
+Important notes:
+- On Windows, **Docker Desktop still requires WSL2 or Hyper-V**. If a machine cannot run virtualization at all, Docker won’t help.
+- The container publishes the visualizer + file server on fixed ports so you can open it from your host browser:
+  - `http://localhost:5173`
+  - `http://localhost:8001`
+
+Build once:
+
+```bash
+docker compose build
+```
+
+Run a backtest (example):
+
+```bash
+docker compose run --rm prosperity run algorithms/Round3Trader.py -r 3
+```
+
+Artifacts are written to `results/` on the host via volume mounts.
 
 ---
 
