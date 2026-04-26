@@ -36,3 +36,6 @@ dashboard.json
 *.egg-info/
 dist/
 build/
+
+# Local GUI saved scenarios (contains absolute paths)
+gui_scenarios.json

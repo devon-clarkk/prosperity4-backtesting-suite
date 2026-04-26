@@ -1,0 +1,18 @@
+services:
+  prosperity:
+    build: .
+    image: prosperity-batch:local
+    ports:
+      - "5173:5173"
+      - "8001:8001"
+    environment:
+      PROSPERITY_BIND_HOST: "0.0.0.0"
+      PROSPERITY_URL_HOST: "localhost"
+      PROSPERITY_VIS_PORT: "5173"
+      PROSPERITY_FILE_PORT: "8001"
+    volumes:
+      # Mount only what teammates need to iterate on / retrieve:
+      - ./algorithms:/opt/prosperity/algorithms
+      - ./results:/opt/prosperity/results
+      # Optional: mount suite configs if you use them
+      - ./gui_scenarios.json:/opt/prosperity/gui_scenarios.json:ro
