@@ -5,6 +5,7 @@ import shutil
 import threading
 import time
 import textwrap
+import traceback
 from pathlib import Path
 import os
 from datetime import datetime
@@ -17,7 +18,7 @@ from batch.backends.historical import run_historical
 from batch.backends.montecarlo import run_montecarlo
 from batch.backends.standard_rust import run_standard_rust
 from batch.results import parse_total_profit
-from batch.visualizer import open_for_dashboard, open_for_log
+from batch.visualizer import start_file_server, start_visualizer_server
 
 RESULTS_DIR = Path(__file__).parent / "results"
 REGISTRY_FILE = Path(__file__).parent / "vendor" / "imc-prosperity-4-backtester-batch" / "btw_registry.json"
@@ -54,6 +55,9 @@ class App(ctk.CTk):
         self._cancel_event = threading.Event()
         self._work_queue: queue.Queue = queue.Queue()
         self._run_results: list[dict] = []
+        # Collected during worker execution; opened only after all backtests complete.
+        # Each entry: {"kind": "log"|"dashboard", "paths": [Path,...]} in desired open order.
+        self._pending_visualizations: list[dict] = []
         self._algo_rows: dict[str, ctk.CTkFrame] = {}
         self._scenarios: dict[str, dict] = {}
         self._active_scenario: str = "Current"
@@ -883,6 +887,19 @@ class App(ctk.CTk):
             scrollbar_button_hover_color=BOLDTECH["text_dim"],
         )
         self._log_box.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self._init_log_tags()
+
+    def _init_log_tags(self):
+        # Best-effort: CTkTextbox wraps a tk.Text; configure tags on the underlying widget.
+        tb = getattr(self._log_box, "_textbox", None) or getattr(self._log_box, "textbox", None)
+        if tb is None:
+            return
+        try:
+            tb.tag_config("error", foreground=BOLDTECH["danger"])
+            tb.tag_config("warn", foreground=BOLDTECH["warning"])
+            tb.tag_config("muted", foreground=BOLDTECH["text_dim"])
+        except Exception:
+            pass
 
     # ── Registry ───────────────────────────────────────────────────
 
@@ -1755,6 +1772,7 @@ class App(ctk.CTk):
         self._log_box.configure(state="disabled")
 
         self._run_results.clear()
+        self._pending_visualizations.clear()
         self._cancel_event.clear()
         self._run_btn.configure(state="disabled")
         self._progress_bar.set(0)
@@ -1835,6 +1853,7 @@ class App(ctk.CTk):
 
             log_path = output_dir / f"{algo_name}__{ds_alias}.log"
             try:
+                before_dirs = {p.name for p in output_dir.glob("backtest-*") if p.is_dir()}
                 # Allow users to route StdRust through WSL/Docker/native from the GUI.
                 os.environ["PROSPERITY_STD_RUST_RUNNER"] = (self.std_rust_runner_var.get() or "auto").strip()
                 success, output = run_standard_rust(
@@ -1847,11 +1866,20 @@ class App(ctk.CTk):
                     persist=(day == "All"),
                 )
             except Exception as e:
-                success, output = False, f"[ERROR] Standard Rust failed to start: {e}"
+                success, output = False, traceback.format_exc()
+                before_dirs = set()
 
             (output_dir / f"{algo_name}__{ds_alias}.stdout.txt").write_text(output)
 
-            total_pnl = self._parse_standard_rust_total_profit(output) if success else None
+            total_pnl = None
+            if success:
+                # Prefer the Rust artifacts: metrics.json has the true final_pnl_total.
+                total_pnl = self._read_std_rust_final_pnl_from_artifacts(output_dir, before_dirs=before_dirs)
+                # Fallback: parse stdout TOTAL row if artifacts aren't found.
+                if total_pnl is None:
+                    total_pnl = self._parse_standard_rust_total_profit(output)
+            else:
+                self._enqueue_failure_log(algo_name=f"{algo_name} [StdRust]", ds_alias=ds_alias, output=output)
             if success:
                 success_count += 1
                 if log_path.exists():
@@ -1859,13 +1887,53 @@ class App(ctk.CTk):
 
             self._work_queue.put(("result", f"{algo_name} [StdRust]", ds_alias, total_pnl, success))
 
-        if vis and not self._cancel_event.is_set():
-            for lp in log_paths:
-                self._work_queue.put(("log", f"  Opening visualizer: {lp.name}"))
-                open_for_log(lp)
-                time.sleep(0.4)
+        if vis and log_paths and not self._cancel_event.is_set():
+            # Defer all visualizer opens until after ALL backtests complete.
+            self._work_queue.put(("vis_batch", "log", [str(p) for p in log_paths]))
 
         self._work_queue.put(("done_partial", success_count, total))
+
+    def _read_std_rust_final_pnl_from_artifacts(self, output_dir: Path, *, before_dirs: set[str] | None = None) -> float | None:
+        """
+        Standard Rust writes a run folder like backtest-<id>/ with metrics.json:
+          { "final_pnl_total": 45536.5, ... }
+        We detect the newly created run dir and pull final_pnl_total.
+        """
+        try:
+            output_dir = Path(output_dir)
+        except Exception:
+            return None
+
+        # Identify newly created run dir (best-effort).
+        run_dirs: list[Path] = []
+        try:
+            for p in output_dir.glob("backtest-*"):
+                if p.is_dir():
+                    if before_dirs and p.name in before_dirs:
+                        continue
+                    run_dirs.append(p)
+        except Exception:
+            run_dirs = []
+
+        if not run_dirs:
+            return None
+        try:
+            run_dir = max(run_dirs, key=lambda p: p.stat().st_mtime)
+        except Exception:
+            run_dir = run_dirs[-1]
+
+        metrics_path = run_dir / "metrics.json"
+        if not metrics_path.exists():
+            return None
+        try:
+            data = json.loads(metrics_path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        v = data.get("final_pnl_total")
+        try:
+            return float(v)
+        except Exception:
+            return None
 
     def _run_worker_historical(self, combos: list, registry: dict):
         timestamp = time.strftime("%Y%m%d_%H%M%S")
@@ -1895,24 +1963,27 @@ class App(ctk.CTk):
             round_arg = f"{round_num}-{day}" if day != "All" else str(round_num)
 
             log_path = output_dir / f"{algo_name}__{ds_alias}.log"
-            success, output = run_historical(
-                algo_path, [round_arg], log_path,
-                merge_pnl=merge_pnl, match_trades=match_trades,
-            )
+            try:
+                success, output = run_historical(
+                    algo_path, [round_arg], log_path,
+                    merge_pnl=merge_pnl, match_trades=match_trades,
+                )
+            except Exception:
+                success, output = False, traceback.format_exc()
             (output_dir / f"{algo_name}__{ds_alias}.stdout.txt").write_text(output)
 
             total_pnl = parse_total_profit(output) if success else None
             if success:
                 success_count += 1
                 log_paths.append(log_path)
+            else:
+                self._enqueue_failure_log(algo_name=algo_name, ds_alias=ds_alias, output=output)
 
             self._work_queue.put(("result", algo_name, ds_alias, total_pnl, success))
 
-        if vis and not self._cancel_event.is_set():
-            for lp in log_paths:
-                self._work_queue.put(("log", f"  Opening visualizer: {lp.name}"))
-                open_for_log(lp)
-                time.sleep(0.4)
+        if vis and log_paths and not self._cancel_event.is_set():
+            # Defer all visualizer opens until after ALL backtests complete.
+            self._work_queue.put(("vis_batch", "log", [str(p) for p in log_paths]))
 
         # Note: if mixed mode is running, the final "done" will be emitted by the mixed wrapper.
         self._work_queue.put(("done_partial", success_count, total))
@@ -1940,23 +2011,23 @@ class App(ctk.CTk):
             dashboard_path = output_dir / f"{algo_name}.dashboard.json"
             try:
                 success, output = run_montecarlo(algo_path, dashboard_path, preset=preset)
-            except Exception as e:
-                success, output = False, f"[ERROR] Monte Carlo failed to start: {e}"
+            except Exception:
+                success, output = False, traceback.format_exc()
 
             (output_dir / f"{algo_name}.montecarlo.stdout.txt").write_text(output)
 
             if success:
                 success_count += 1
                 dashboards.append(dashboard_path)
+            else:
+                self._enqueue_failure_log(algo_name=algo_name, ds_alias="MC", output=output)
 
             # Keep UI summary consistent; ds column becomes "MC"
             self._work_queue.put(("result", algo_name, "MC", None, success))
 
-        if vis and not self._cancel_event.is_set():
-            for dp in dashboards:
-                self._work_queue.put(("log", f"  Opening visualizer: {dp.name}"))
-                open_for_dashboard(dp)
-                time.sleep(0.4)
+        if vis and dashboards and not self._cancel_event.is_set():
+            # Defer all visualizer opens until after ALL backtests complete.
+            self._work_queue.put(("vis_batch", "dashboard", [str(p) for p in dashboards]))
 
         self._work_queue.put(("done_partial", success_count, total))
 
@@ -1984,6 +2055,18 @@ class App(ctk.CTk):
                 elif kind == "log":
                     self._log(msg[1])
 
+                elif kind == "log_error":
+                    self._log(msg[1], tag="error")
+
+                elif kind == "vis_batch":
+                    _, vkind, path_strs = msg
+                    try:
+                        paths = [Path(p) for p in (path_strs or []) if p]
+                    except Exception:
+                        paths = []
+                    if paths:
+                        self._pending_visualizations.append({"kind": str(vkind), "paths": paths})
+
                 elif kind == "done_partial":
                     # In mixed mode we emit partial completions and only finish when all work is done.
                     # The mixed worker will send a final "done" with combined totals.
@@ -2008,6 +2091,73 @@ class App(ctk.CTk):
             self._progress_label.configure(text=f"Done — {success_count}/{total} succeeded")
 
         self._print_summary()
+        self._maybe_open_visualizers_after_run()
+
+    def _maybe_open_visualizers_after_run(self):
+        # Open visualizers only after all work is done (and only when requested).
+        if self._cancel_event.is_set():
+            return
+        if not bool(self.vis_var.get()):
+            return
+        batches = list(self._pending_visualizations or [])
+        if not batches:
+            return
+
+        def _runner():
+            try:
+                self._open_visualization_batches(batches)
+            except Exception as e:
+                # Keep failures non-fatal to the GUI run.
+                self._work_queue.put(("log", f"[WARN] Failed to open visualizer(s): {e}"))
+
+        threading.Thread(target=_runner, daemon=True).start()
+
+    def _open_visualization_batches(self, batches: list[dict]):
+        """
+        Open visualizers sequentially, *after* all backtests are finished.
+
+        Optimization: start ONE visualizer server total, and ONE file server per run directory.
+        This avoids spawning a new server process/thread for every log.
+        """
+        import webbrowser
+
+        url_host = (os.environ.get("PROSPERITY_URL_HOST", "localhost") or "localhost").strip()
+        # Start a single visualizer server instance for this whole batch.
+        vis_port = start_visualizer_server()
+
+        file_ports_by_dir: dict[Path, int] = {}
+
+        def file_port_for_dir(d: Path) -> int:
+            d = d.resolve()
+            if d in file_ports_by_dir:
+                return file_ports_by_dir[d]
+            port = start_file_server(d)
+            file_ports_by_dir[d] = port
+            # Give the server a moment to bind before opening tabs.
+            time.sleep(0.15)
+            return port
+
+        # Preserve the exact batch ordering as collected from the workers.
+        for batch in batches:
+            if self._cancel_event.is_set():
+                return
+            kind = (batch.get("kind") or "").strip().lower()
+            paths: list[Path] = list(batch.get("paths") or [])
+            for p in paths:
+                if self._cancel_event.is_set():
+                    return
+                try:
+                    p = Path(p)
+                    run_dir = p.parent
+                    fp = file_port_for_dir(run_dir)
+                    file_url = f"http://{url_host}:{fp}/{p.name}"
+                    vis_url = f"http://{url_host}:{vis_port}/?open={file_url}"
+                    self._work_queue.put(("log", f"  Opening visualizer: {p.name}"))
+                    webbrowser.open(vis_url)
+                    # Small delay to avoid browser/server thrash.
+                    time.sleep(0.25)
+                except Exception as e:
+                    self._work_queue.put(("log", f"[WARN] Visualizer open failed for {p}: {e}"))
 
     def _print_summary(self):
         if not self._run_results:
@@ -2024,9 +2174,25 @@ class App(ctk.CTk):
 
     # ── Log helper ────────────────────────────────────────────────
 
-    def _log(self, msg: str):
+    def _enqueue_failure_log(self, *, algo_name: str, ds_alias: str, output: str):
+        # Keep GUI responsive: cap huge outputs but still include the reason/trace.
+        out = output or ""
+        cap = 12_000
+        if len(out) > cap:
+            out = out[:cap] + "\n... (truncated) ..."
+        header = f"[FAIL] {algo_name} × {ds_alias}"
+        self._work_queue.put(("log_error", header + "\n" + out.strip() + "\n"))
+
+    def _log(self, msg: str, *, tag: str | None = None):
         self._log_box.configure(state="normal")
-        self._log_box.insert("end", msg + "\n")
+        tb = getattr(self._log_box, "_textbox", None) or getattr(self._log_box, "textbox", None)
+        if tag and tb is not None:
+            try:
+                tb.insert("end", msg + "\n", tag)
+            except Exception:
+                self._log_box.insert("end", msg + "\n")
+        else:
+            self._log_box.insert("end", msg + "\n")
         self._log_box.see("end")
         self._log_box.configure(state="disabled")
 
