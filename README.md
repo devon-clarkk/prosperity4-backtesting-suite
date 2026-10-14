@@ -1,4 +1,4 @@
-# Prosperity — IMC Prosperity 4 Backtesting Suite (Round 3)
+# Prosperity — IMC Prosperity 4 Backtesting Suite
 
 This repo is a **team-friendly backtesting runner** for IMC Prosperity 4:
 
