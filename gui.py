@@ -1781,7 +1781,8 @@ class App(ctk.CTk):
         hist_combos = [(a, d) for a in selected_algos for d in selected_ds] if run_hist else []
         rust_combos = [(a, d) for a in selected_algos for d in selected_ds] if run_std_rust else []
         mc_algos = list(selected_algos) if run_mc else []
-        worker_target = self._run_worker_mixed
+        # Always wrap the worker so exceptions don't "silently hang" the GUI.
+        worker_target = self._run_worker_safe
         worker_args = (hist_combos, rust_combos, dict(self._registry), mc_algos)
 
         self._work_queue = queue.Queue()
@@ -1792,6 +1793,28 @@ class App(ctk.CTk):
         )
         t.start()
         self.after(100, self._poll_queue)
+
+    def _run_worker_safe(self, hist_combos: list, rust_combos: list, registry: dict, mc_algos: list[str]):
+        """
+        Guard wrapper for worker execution.
+
+        If the worker raises, Tk's main thread would keep polling forever with no updates,
+        which looks like a "hang". Instead we surface the traceback and re-enable RUN.
+        """
+        try:
+            self._run_worker_mixed(hist_combos, rust_combos, registry, mc_algos)
+        except Exception:
+            tb = traceback.format_exc()
+            try:
+                self._work_queue.put(("log_error", "[ERROR] Run worker crashed:\n" + tb.strip() + "\n"))
+            except Exception:
+                pass
+            # Ensure the UI transitions out of "running" state.
+            try:
+                total = len(hist_combos or []) + len(rust_combos or []) + len(mc_algos or [])
+                self._work_queue.put(("done", 0, total))
+            except Exception:
+                pass
 
     def _request_cancel(self):
         self._cancel_event.set()
@@ -2078,6 +2101,14 @@ class App(ctk.CTk):
 
         except queue.Empty:
             pass
+        except Exception:
+            # Never let the poller die; if it does, the GUI looks "hung".
+            tb = traceback.format_exc()
+            try:
+                self._log("[ERROR] UI poller crashed; recovering…", tag="error")
+                self._log(tb.strip(), tag="error")
+            except Exception:
+                pass
 
         self.after(100, self._poll_queue)
 
